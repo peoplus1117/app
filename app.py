@@ -24,7 +24,7 @@ def get_auction_fee(price, route):
         return 0
 
 # -----------------------------------------------------------
-# 2. [로직] 매입등록비
+# 2. [로직] 매입등록비 (2,855만원 기준 / 사업자는 부가세 10% 제외 공급가액 기준)
 # -----------------------------------------------------------
 def get_reg_cost(bid_price, p_type, threshold=28550001):
     rate = 0.0105
@@ -37,9 +37,22 @@ def get_reg_cost(bid_price, p_type, threshold=28550001):
         else: return 0
 
 # -----------------------------------------------------------
-# 3. 메인 앱 (V44 - 신/구형 로직 선택 버전)
+# 3. [로직] v3.0 매입원가 구간별 이자 계산 (월 0.79% 인상 반영)
 # -----------------------------------------------------------
-def smart_purchase_calculator_final_v44():
+def get_interest_cost_v3(bid, fee, reg):
+    principal = bid + fee + reg  # 매입원가 (매입가 + 낙찰수수료 + 매입등록비)
+    if principal <= 30000000:
+        rate = 0.011   # 3,000만 원 이하: 1.1%
+    elif principal < 50000000:
+        rate = 0.0115  # 3,000만 원 초과 ~ 5,000만 원 미만: 1.15%
+    else:
+        rate = 0.012   # 5,000만 원 이상: 1.2%
+    return int(principal * rate)
+
+# -----------------------------------------------------------
+# 4. 메인 앱 (V47 - v3.0 / v2.0 / v1.0 버전 선택)
+# -----------------------------------------------------------
+def smart_purchase_calculator_final_v47():
     st.set_page_config(page_title="매입견적서 by 김희주", layout="wide")
     
     st.markdown("""
@@ -130,12 +143,19 @@ def smart_purchase_calculator_final_v44():
 
     st.title("매입견적서 by 김희주")
 
-    # 계산 로직 선택 (기본값: 신형)
+    # 계산 로직 버전 선택 (항상 최신 v3.0이 index=0 기본값)
     calc_mode = st.selectbox(
-        "⚙️ 계산 로직 선택",
-        ["신형 (목표이익률 3.5% 역산)", "구형 (기존 5.5% 공제 방식)"],
+        "⚙️ 계산 로직 버전 선택",
+        [
+            "v3.0 (최신 - 목표 4.0% / 구간이자 1.1~1.2%)",
+            "v2.0 (목표 3.5% / 수수료포함 이자 1.0%)",
+            "v1.0 (구형 - 5.5% 공제 / 기본이자 1.0%)"
+        ],
         index=0
     )
+
+    is_v3 = calc_mode.startswith("v3.0")
+    is_v2 = calc_mode.startswith("v2.0")
 
     # Step 1. 상단 정보
     col1, col2, col3 = st.columns([1.5, 1, 1])
@@ -172,14 +192,15 @@ def smart_purchase_calculator_final_v44():
         cost_repair_total = cost_dent + cost_wheel + cost_etc
 
     # -----------------------------------------------------------
-    # 적정 매입가(Guide) 역산 로직 (선택 방식에 따른 구분)
+    # 버전별 적정 매입가(Guide) 역산 로직
     # -----------------------------------------------------------
     guide_bid = 0
     guide_label = "적정 매입가"
 
-    if calc_mode == "신형 (목표이익률 3.5% 역산)":
-        TARGET_MARGIN_RATE = 3.5
-        guide_label = f"적정 매입가 (목표 {TARGET_MARGIN_RATE:.1f}%)"
+    if is_v3 or is_v2:
+        target_rate = 4.0 if is_v3 else 3.5
+        ver_tag = "v3.0" if is_v3 else "v2.0"
+        guide_label = f"적정 매입가 ({ver_tag} · 목표 {target_rate:.1f}%)"
         
         sum_vat_fixed = cost_perf + HIDDEN_AD
         sum_non_vat_costs = cost_transport + cost_repair_total + HIDDEN_POLISH + HIDDEN_DEPOSIT
@@ -190,7 +211,11 @@ def smart_purchase_calculator_final_v44():
             for bid in range(start_search, 0, -10000):
                 fee = get_auction_fee(bid, p_route)
                 reg = get_reg_cost(bid, p_type, threshold=28550001)
-                interest = int((bid + fee + reg) * 0.01)
+                
+                if is_v3:
+                    interest = get_interest_cost_v3(bid, fee, reg)
+                else:
+                    interest = int((bid + fee + reg) * 0.01)
                 
                 sum_vat_costs = sum_vat_fixed + fee
                 gross_margin = sales_price - bid - sum_vat_costs
@@ -202,17 +227,16 @@ def smart_purchase_calculator_final_v44():
                 income = dealer_income - (sum_non_vat_costs + reg + interest + tax_33)
                 margin_rate = (income / bid) * 100 if bid > 0 else 0
                 
-                diff = abs(margin_rate - TARGET_MARGIN_RATE)
+                diff = abs(margin_rate - target_rate)
                 if diff < min_diff:
                     min_diff = diff
                     guide_bid = bid
                 
-                if margin_rate > TARGET_MARGIN_RATE + 1.0:
+                if margin_rate > target_rate + 1.0:
                     break
-
     else:
-        # 구형 (기존 V38 5.5% 공제 방식)
-        guide_label = "적정 매입가 (기존 5.5% 공제)"
+        # v1.0 (구형 5.5% 공제 방식)
+        guide_label = "적정 매입가 (v1.0 · 5.5% 공제)"
         fixed_costs = (cost_perf + HIDDEN_AD + cost_transport + cost_repair_total + HIDDEN_POLISH + HIDDEN_DEPOSIT)
         budget_after_55 = int(sales_price * 0.945)
         
@@ -220,7 +244,7 @@ def smart_purchase_calculator_final_v44():
         start_point = (raw_start // 10000) * 10000
         for bid in range(start_point, start_point - 5000000, -10000):
             fee = get_auction_fee(bid, p_route)
-            reg = get_reg_cost(bid, p_type, threshold=28500001)
+            reg = get_reg_cost(bid, p_type, threshold=28550001)
             if (bid + fixed_costs + fee + reg) <= budget_after_55:
                 guide_bid = bid
                 break
@@ -260,12 +284,13 @@ def smart_purchase_calculator_final_v44():
 
     st.markdown("---")
 
-    # Step 3. 최종 결과 (현재 선택된 모드 기준으로 계산)
+    # Step 3. 최종 결과 (선택된 버전 기준)
     real_fee = get_auction_fee(my_bid, p_route)
-    threshold_val = 28550001 if calc_mode == "신형 (목표이익률 3.5% 역산)" else 28500001
-    real_reg = get_reg_cost(my_bid, p_type, threshold=threshold_val)
+    real_reg = get_reg_cost(my_bid, p_type, threshold=28550001)
     
-    if calc_mode == "신형 (목표이익률 3.5% 역산)":
+    if is_v3:
+        real_interest = get_interest_cost_v3(my_bid, real_fee, real_reg)
+    elif is_v2:
         real_interest = int((my_bid + real_fee + real_reg) * 0.01)
     else:
         real_interest = int(my_bid * 0.01)
@@ -335,4 +360,4 @@ def smart_purchase_calculator_final_v44():
             st.code(copy_text, language="text")
 
 if __name__ == "__main__":
-    smart_purchase_calculator_final_v44()
+    smart_purchase_calculator_final_v47()
